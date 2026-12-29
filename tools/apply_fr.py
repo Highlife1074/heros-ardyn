@@ -10,10 +10,12 @@ from fr_spells import SPELLS, SPELL_FIELDS, FEET_M
 from fr_items import EQUIPMENT, MAGIC_ITEMS, RARITY
 from fr_features import FEATURE_DESC
 from fr_spell_desc import SPELL_DESC
+from fr_spell_desc_2_9 import load as load_2_9
 
 P = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "rules.json")
 R = json.load(open(P, encoding="utf-8"))
 missing = []
+SPELL_DESC = {**SPELL_DESC, **load_2_9(lambda k: R["spells"][k]["level"])}
 
 def en(v, f="name"):
     return v.get(f + "En", v.get(f))
@@ -79,9 +81,11 @@ def field_fr(s):
 
 for k, v in R["spells"].items():
     name_from(SPELLS, v, "spells", k)
+    if k not in SPELL_DESC: missing.append(f"description/{k}")
     if k in SPELL_DESC:
         d, hi = SPELL_DESC[k]
         set_fr(v, "description", d)
+        if v.get("higher") and not hi and v["level"] > 1: missing.append(f"higher/{k}")
         if hi: v.setdefault("higherEn", v.get("higher")); v["higher"] = hi
     for f in ("time", "range", "duration"):
         if isinstance(v.get(f), str): set_fr(v, f, field_fr(en(v, f)))

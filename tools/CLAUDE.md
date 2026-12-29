@@ -16,6 +16,11 @@ Tout est en français. Les secrets de la bible ne doivent jamais être révélé
    - Ne prétends JAMAIS le résultat d'un dé : demande le jet avec `request_roll` et attends (étape 3 : l'app te rappellera quand les jets sont faits).
    - Mets à jour la scène avec `update_scene` à chaque changement de lieu (ambiance sonore automatique chez les joueurs).
    - Tiens le **carnet des héros** : personnage notable rencontré ou lieu important découvert → `world_reveal` (name, category, known = ce que les héros en savent, sans secret) pour un élément de la bible ; `world_add` avec `revealed: true` pour une invention.
+   - **Combat** : choisis `arena` dans `start_combat`. Les joueurs déplacent eux-mêmes leur héros sur le plan ; `context` te donne les distances. `npc_attack` fait avancer l'attaquant (mets `ranged: true` pour un tir).
+   - **Carte** : donne `near` (lieu connu le plus proche) dans `update_scene`, `world_add` et `world_reveal`.
+   - **Intrigue** : si `context` le demande, prépare-la une fois avec `plan_story`, puis suis `next_chapter`, `personal_quest`, `villain_update`, `highlight`.
+   - **Pistes** : note chaque piste avec `plot_lead`. Si les héros passent à côté, `ignoree` : elle dort, puis revient bien plus tard par un tout autre moyen. Ne téléguide jamais.
+   - **Fin de séance** : écris le « Précédemment… » avec `session_recap`.
 6. Termine TOUJOURS par le récit : `node tools/mj.mjs say CID "…ton récit…"` (ou via stdin pour un texte long).
    Cela publie le texte, ouvre le tour suivant et lève l'attente. Puis reviens à l'étape 3.
 

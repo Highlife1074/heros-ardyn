@@ -6,6 +6,10 @@ import { setAmbiance, guessAmbiance, ambienceEnabled } from "./ambience.js";
 import { speak, setSpeak, speakEnabled } from "./speech.js";
 import { animateRoll } from "./dice3d.js";
 import { derive } from "./engine.js";
+import { mapPanel } from "./map.js";
+import { boardView } from "./boardview.js";
+import { openRecap } from "./recap.js";
+import { busy } from "./ui.js";
 
 export function renderScreen(ctx) {
   document.body.classList.add("screen-mode");
@@ -19,13 +23,17 @@ export function renderScreen(ctx) {
   voice.onclick = () => { setSpeak(!speakEnabled()); voice.textContent = speakEnabled() ? "🔊 Voix du MJ" : "🔈 Voix du MJ"; };
   const amb = h("button", { class: "btn small" }, ambienceEnabled() ? "🎵 Ambiance" : "🔇 Ambiance");
   amb.onclick = async () => { await ambienceMenu(); amb.textContent = ambienceEnabled() ? "🎵 Ambiance" : "🔇 Ambiance"; };
+  const board = boardView({ readOnly: true });
+  const recap = h("button", { class: "btn small" }, "📖 Précédemment"); recap.onclick = busy(recap, openRecap);
+  let showMap = false; const mapEl = h("div", { class: "screen-map hidden" });
+  const mapBtn = h("button", { class: "btn small", "aria-pressed": "false", onclick: () => { showMap = !showMap; mapBtn.setAttribute("aria-pressed", String(showMap)); draw(); } }, "🧭 Carte");
   let lock = null;
   wake.onclick = async () => { try { lock = await navigator.wakeLock?.request("screen"); wake.textContent = "☀️ Activé"; } catch { wake.textContent = "Non disponible"; } };
   ctx.addCleanup(() => lock?.release?.());
   ctx.mount(h("div", { class: "screen" },
-    h("div", { class: "screen-title" }, h("div", {}, title, mood), h("div", { class: "row" }, voice, amb, wake, h("button", { class: "btn small", onclick: () => document.documentElement.requestFullscreen?.() }, "Plein écran"),
+    h("div", { class: "screen-title" }, h("div", {}, title, mood), h("div", { class: "row" }, recap, mapBtn, voice, amb, wake, h("button", { class: "btn small", onclick: () => document.documentElement.requestFullscreen?.() }, "Plein écran"),
       h("button", { class: "btn small", onclick: () => go(`#/c/${S.cid}`) }, "Quitter"))),
-    h("div", { style: { display: "flex", flexDirection: "column", minHeight: 0 } }, combat, narr), strip));
+    h("div", { style: { display: "flex", flexDirection: "column", minHeight: 0 } }, combat, mapEl, h("div", { class: "screen-mid" }, board.el, narr)), strip));
 
   const draw = (fresh = []) => {
     const c = S.campaign; if (!c) return;
@@ -39,6 +47,9 @@ export function renderScreen(ctx) {
       return h("div", { class: "pc-card" }, h("b", {}, `${ch.portrait || ""} ${ch.name}`), h("div", { class: "small muted" }, `CA ${d.ac} · ${ch.hp.current}/${ch.hp.max} PV`),
         h("div", { class: "hpbar", style: { marginTop: "6px" } }, h("i", { class: pct < 35 ? "low" : "", style: { width: pct + "%" } }))); }));
     const cb = c.state?.combat;
+    board.update();
+    mapEl.classList.toggle("hidden", !showMap); narr.parentElement.classList.toggle("hidden", showMap);
+    if (showMap && !fresh.length) mapEl.replaceChildren(mapPanel({ big: true }));
     combat.classList.toggle("hidden", !cb?.active);
     if (cb?.active) combat.replaceChildren(...(cb.order || []).map((o, i) => h("div", { class: `init-tok ${o.kind}${i === cb.turn ? " current" : ""}` }, h("span", { class: "n" }, o.name), h("span", {}, o.init ?? "…"), o.kind === "npc" ? h("div", { class: "small muted" }, o.status) : null)));
     for (const e of fresh) {

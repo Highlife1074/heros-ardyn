@@ -1,6 +1,11 @@
 // Mondes vivants : une base (ex. la bible d'Ardyn), un cadre fixé par l'hôte, des ajouts du MJ, des versions consolidées.
 import { HttpsError, logger, platform, randomInt, db, FieldValue, BIBLE_ARDYN, RULES, str, newId } from "./common.js";
 import { GENERIC_WORLD } from "./prompts.js";
+import { DIRECTIONS, MAP_W, MAP_H } from "../mapdata.js";
+
+const pos = (p) => (p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: Math.round(Math.max(0, Math.min(MAP_W, p.x))), y: Math.round(Math.max(0, Math.min(MAP_H, p.y))) } : null);
+/** Indication du MJ pour la carte : près de quel lieu, dans quelle direction. */
+const mapHint = (i) => ({ ...(i?.near ? { near: str(i.near, 80) } : {}), ...(DIRECTIONS.includes(i?.direction) ? { dir: i.direction } : {}) });
 
 export const CATEGORIES = { lieu: "Lieu", pnj: "Personnage", faction: "Faction", histoire: "Histoire et légendes", creature: "Créature", objet: "Objet notable", culture: "Culture et coutumes", religion: "Religion et magie" };
 
@@ -32,6 +37,7 @@ export function cleanSetup(s = {}) {
   if (s.allowedClasses) { out.allowedClasses = cleanList(s.allowedClasses, Object.keys(RULES.classes)); if (!out.allowedClasses.length) throw new HttpsError("invalid-argument", "Garde au moins une classe."); }
   if (s.allowedSpecies) { out.allowedSpecies = cleanList(s.allowedSpecies, Object.keys(RULES.species)); if (!out.allowedSpecies.length) throw new HttpsError("invalid-argument", "Garde au moins un peuple."); }
   if (["auto", "review"].includes(s.additionMode)) out.additionMode = s.additionMode;
+  if (s.mapPos && typeof s.mapPos === "object") { out.mapPos = {}; for (const [k, v] of Object.entries(s.mapPos).slice(0, 200)) if (/^[a-z0-9-]{1,60}$/.test(k) && pos(v)) out.mapPos[k] = pos(v); }
   if (s.publicIntro != null) out.publicIntro = str(s.publicIntro, 12000);
   return out;
 }
@@ -96,6 +102,7 @@ export async function editEntry(uid, { worldId, entryId, action, patch = {} }) {
   if (patch.summary != null) upd.summary = str(patch.summary, 500);
   if (patch.details != null) upd.details = str(patch.details, 3000);
   if (patch.status && ["canon", "proposed"].includes(patch.status)) upd.status = patch.status;
+  if (pos(patch.map)) upd.map = pos(patch.map);
   if (patch.revealed != null) upd.revealed = !!patch.revealed;
   if (!entryId) {
     if (!upd.name || !upd.summary) throw new HttpsError("invalid-argument", "Nom et résumé requis.");
@@ -114,12 +121,12 @@ export async function gmAddEntry(world, cid, input) {
   const same = all.find((d) => d.data().name.toLowerCase() === name.toLowerCase());
   if (same) {
     const add = str(input.details || input.summary, 1500);
-    await same.ref.update({ details: `${same.data().details || ""}\n${add}`.trim().slice(0, 3000), revealed: same.data().revealed || !!input.revealed, editedAt: Date.now() });
+    await same.ref.update({ details: `${same.data().details || ""}\n${add}`.trim().slice(0, 3000), ...mapHint(input), revealed: same.data().revealed || !!input.revealed, editedAt: Date.now() });
     return `Entrée existante « ${name} » complétée.`;
   }
   if (all.length >= 600) return "Le carnet du monde est plein : demande à l'hôte de générer une nouvelle version de la bible.";
   const status = world.setup?.additionMode === "review" ? "proposed" : "canon";
-  await col.doc().set({ name, category: CATEGORIES[input.category] ? input.category : "lieu", summary: str(input.summary, 500), details: str(input.details, 3000),
+  await col.doc().set({ name, category: CATEGORIES[input.category] ? input.category : "lieu", summary: str(input.summary, 500), details: str(input.details, 3000), ...mapHint(input),
     revealed: !!input.revealed, secret: !input.revealed, status, source: "MJ", campaignId: cid, at: Date.now(), ...(input.revealed ? { revealedAt: Date.now() } : {}), merged: false });
   await db.doc(`worlds/${world.id}`).update({ entryCount: FieldValue.increment(1) });
   return `Ajouté au monde (${status === "proposed" ? "proposition en attente de validation par l'hôte" : "canon"}) : ${name}.`;
@@ -134,12 +141,12 @@ export async function revealEntry(world, cid, input) {
   const all = (await col.get()).docs;
   const hit = all.find((d) => d.data().name.toLowerCase() === name.toLowerCase());
   if (hit) {
-    await hit.ref.update({ revealed: true, ...(known ? { known } : {}), revealedAt: hit.data().revealedAt || Date.now() });
+    await hit.ref.update({ revealed: true, ...mapHint(input), ...(known ? { known } : {}), revealedAt: hit.data().revealedAt || Date.now() });
     return `« ${hit.data().name} » est dans le carnet des héros.`;
   }
   if (!known) return `Aucune entrée « ${name} » : pour un élément de la bible, donne aussi known (ce que les héros en savent) et category.`;
   // Élément déjà décrit dans la bible : il entre au carnet sans être proposé comme ajout à la bible.
-  await col.doc().set({ name, category: CATEGORIES[input.category] ? input.category : "lieu", summary: known, known, details: "", revealed: true, secret: false,
+  await col.doc().set({ name, category: CATEGORIES[input.category] ? input.category : "lieu", summary: known, known, details: "", ...mapHint(input), revealed: true, secret: false,
     status: "canon", source: "bible", campaignId: cid, at: Date.now(), revealedAt: Date.now(), merged: true });
   await db.doc(`worlds/${world.id}`).update({ entryCount: FieldValue.increment(1) });
   return `« ${name} » inscrit au carnet des héros.`;

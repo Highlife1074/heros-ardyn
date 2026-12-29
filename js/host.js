@@ -79,6 +79,7 @@ export function renderHost(ctx) {
       h("div", { class: "row" }, save, test),
       h("section", { class: "panel" }, h("h3", {}, "Dépannage"), h("p", { class: "small muted" }, "Si le MJ semble bloqué ou si un jet demandé n'a plus de sens."),
         h("div", { class: "row" }, ctl("Débloquer le MJ", "unlock"), ctl("Terminer le combat", "endCombat", "Retirer l'ordre d'initiative et les ennemis ?"),
+          ctl("Nouvelle intrigue", "resetStory", "Le MJ oubliera ses chapitres, son adversaire et les quêtes personnelles, et préparera une nouvelle intrigue à sa prochaine réponse. Le journal reste."),
           ctl("Effacer la mémoire du MJ", "clearMemory", "Le MJ oubliera les faits notés (le journal reste).")), live.pending),
       live.usage);
     refreshLive();

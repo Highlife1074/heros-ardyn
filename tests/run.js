@@ -303,4 +303,84 @@ await t("MJ externe : l'app n'appelle pas l'API, Claude joue via l'outil en lign
   await F.db.doc(`campaigns/${cid}`).update({ "settings.externalGm": false });
 });
 
+await t("intrigue : plan secret, chapitres, adversaire et quêtes personnelles", async () => {
+  const text = await gm.externalContext(cid); assert.match(text.context, /Intrigue à préparer/); assert.match(text.system, /ne téléguide JAMAIS/);
+  const run = (n, i) => gm.externalTool(cid, n, i);
+  await run("plan_story", { title: "Les Cendres de Moncalm", premise: "SECRET-PREMISSE", villain: { name: "Oswin Crael", identity: "prévôt respecté", goal: "vendre le col", next_move: "brûler le relais" },
+    chapters: [{ title: "Le relais brûlé", goal: "découvrir l'incendiaire" }, { title: "Le col", goal: "l'arrêter" }], personal: [{ character_id: fighterId, title: "Le marteau du père", hook: "Un marteau perdu", secret: "SECRET-MARTEAU" }] });
+  let c = F.raw(`campaigns/${cid}`);
+  assert.equal(c.state.story.chapters.length, 1); assert.doesNotMatch(JSON.stringify(c.state), /SECRET|Crael/, "rien de secret dans l'état visible des joueurs");
+  assert.match((await gm.externalContext(cid)).context, /SECRET-PREMISSE[^]*Oswin Crael[^]*SECRET-MARTEAU/);
+  await run("villain_update", { known_name: "L'homme au gant gris", known: "Il paie les brigands." });
+  await run("next_chapter", { recap: "Le relais a brûlé." });
+  c = F.raw(`campaigns/${cid}`); assert.deepEqual(c.state.story.chapters.map((x) => x.status), ["done", "active"]); assert.equal(c.state.story.chapters[1].title, "Le col"); assert.match(c.state.story.villain.name, /gant gris/);
+});
+
+await t("pistes : une piste ignorée dort, puis revient par un autre moyen", async () => {
+  const run = (i) => gm.externalTool(cid, "plot_lead", i);
+  await run({ title: "La voyageuse", truth: "Elle fuit le prévôt", vector: "une femme à l'auberge", status: "semee" });
+  assert.match(await run({ title: "La voyageuse", status: "ignoree" }), /dort pendant 8 récits/);
+  assert.match(await run({ title: "La voyageuse", vector: "elle revient le soir", status: "semee" }), /Trop tôt/);
+  assert.match((await gm.externalContext(cid)).context, /EN SOMMEIL encore 8 récits/);
+  assert.doesNotMatch(JSON.stringify(F.raw(`campaigns/${cid}`).state), /voyageuse/i, "invisible des joueurs");
+  for (let i = 0; i < 8; i++) await gm.externalSay(cid, "La route continue.");
+  assert.match((await gm.externalContext(cid)).context, /peut revenir, par un moyen entièrement nouveau[^]*une femme à l'auberge/);
+  assert.equal(await run({ title: "La voyageuse", vector: "un avis de recherche au marché", status: "semee" }), "Piste notée.");
+});
+
+await t("plan de combat : placement, déplacements, contact, tour du joueur", async () => {
+  const B = await import("../js/board.js"); const cb2 = await import("../js/server/combat.js");
+  for (const arena of B.ARENAS) { // chaque plan est jouable : les deux camps peuvent se rejoindre
+    const cb = B.ensureBoard({ active: true, order: [...Array(4)].map((_, i) => ({ id: "h" + i, kind: "pc", name: "H" + i })).concat([...Array(6)].map((_, i) => ({ id: "e" + i, kind: "npc", name: "Loup " + (i + 1) }))) }, arena);
+    assert.ok(cb.order.every((o) => o.x != null)); assert.equal(new Set(cb.order.map((o) => o.x + "," + o.y)).size, 10, arena); assert.equal(B.moveToward(cb, "e0", "h0", 40).dist, 1, arena);
+  }
+  await chars.hostAdjust(P, { campaignId: cid, characterId: fighterId, patch: { hpDelta: 50 } });
+  await F.db.doc(`campaigns/${cid}`).update({ "state.pendingRolls": [], "state.gmBusy": false }); await F.db.doc(`campaigns/${cid}/secret/gm`).update({ pending: {} });
+  await gm.externalTool(cid, "start_combat", { enemies: [{ monster_key: "wolf", name: "Loup", count: 2 }], arena: "foret" });
+  let st = F.raw(`campaigns/${cid}`).state; assert.equal(st.combat.board.arena, "foret");
+  await expectErr(cb2.moveHero(P, { campaignId: cid, x: 4, y: 3 }), /initiative/);
+  const order = st.combat.order.map((o) => ({ ...o, init: o.characterId === fighterId ? 30 : 5 })).sort((a, b) => b.init - a.init);
+  await F.db.doc(`campaigns/${cid}`).update({ "state.combat.order": order, "state.combat.turn": 0 });
+  const me = order[0]; const all = [...B.reachable({ ...st.combat, order }, me.id, 6).keys()]; const [x, y] = all[0].split(",").map(Number);
+  await expectErr(cb2.moveHero(K, { campaignId: cid, x, y }), /tour de/);
+  await expectErr(cb2.moveHero(P, { campaignId: cid, x: 11, y: 4 }), /hors de portée/);
+  await cb2.moveHero(P, { campaignId: cid, x, y }); let now = F.raw(`campaigns/${cid}`).state.combat; assert.deepEqual([now.order[0].x, now.order[0].y], [x, y]); assert.ok(now.moved > 0);
+  await cb2.moveHero(P, { campaignId: cid, reset: true }); now = F.raw(`campaigns/${cid}`).state.combat; assert.deepEqual([now.order[0].x, now.moved], [me.x, 0]);
+  const wolf = now.order.find((o) => o.kind === "npc");
+  await F.db.doc(`campaigns/${cid}`).update({ "state.combat.order": now.order.map((o) => (o.id === wolf.id ? { ...o, x: 11, y: 4 } : o.id === me.id ? { ...o, x: 0, y: 4 } : o)) });
+  assert.match(await gm.externalTool(cid, "npc_attack", { attacker_id: wolf.id, target_character_id: fighterId, attack_bonus: 4, damage_expr: "1d6" }), /pas d'attaque au corps à corps|attaque Thrain/);
+  assert.match(await gm.externalTool(cid, "npc_attack", { attacker_id: wolf.id, target_character_id: fighterId, attack_bonus: 4, damage_expr: "1d6", ranged: true }), /attaque Thrain/);
+  assert.match((await gm.externalContext(cid)).context, /Distances sur le plan/);
+  await gm.externalTool(cid, "end_combat", {});
+});
+
+await t("carte : lieux connus, découverts, inventés, trajet ; aucun secret affiché", async () => {
+  const M = await import("../js/mapdata.js");
+  await gm.externalTool(cid, "update_scene", { title: "Le marché", location: "Belion", ambiance: "ville" }); await gm.externalTool(cid, "update_scene", { title: "Une clairière", location: "Moncalm", ambiance: "foret" });
+  const st = F.raw(`campaigns/${cid}`).state; assert.ok(st.trail.length >= 2);
+  const entries = [{ id: "a", name: "Le Gué aux Corbeaux", category: "lieu", revealed: true, summary: "Un gué", near: "Moncalm", dir: "S" }, { id: "b", name: "Repaire caché", category: "lieu", revealed: false, summary: "près de Belion" }];
+  const m = M.buildMap({ entries, scene: st.scene, trail: st.trail });
+  assert.equal(m.here.key, "moncalm"); assert.deepEqual(m.trail.slice(-2).map((p) => p.key), ["belion", "moncalm"]);
+  const g = m.places.find((p) => p.name.includes("Corbeaux")); assert.ok(g.y > m.here.y); assert.ok(!m.places.some((p) => /Repaire|Bezhou|Voghard/.test(p.name)));
+  const w = F.raw(`campaigns/${cid}`).worldId; await worlds.updateWorld(P, { worldId: w, setup: { mapPos: { belion: { x: 100, y: 5000 }, "x.y": { x: 1, y: 1 } } } });
+  assert.deepEqual(F.raw(`worlds/${w}`).setup.mapPos, { belion: { x: 100, y: 720 } });
+});
+
+await t("récap de séance : par l'IA, une seule fois ; version simple sans IA", async () => {
+  const ST = await import("../js/server/story.js"); const { lastSession, sessionPaused } = await import("../js/session.js");
+  const n = calls.length; script.push(resp([{ type: "text", text: 'Voici : {"text":"Les héros approchent du col.","moments":[{"hero":"Thrain","text":"Il a tenu la porte."}]}' }], "end_turn"));
+  const r = await ST.makeRecap(K, { campaignId: cid }); assert.match(r.text, /col/); assert.equal(r.moments[0].characterId, fighterId);
+  await ST.makeRecap(P, { campaignId: cid }); assert.equal(calls.length, n + 1, "un seul appel par séance");
+  await F.db.doc(`campaigns/${cid}`).update({ "settings.externalGm": true });
+  await gm.externalTool(cid, "highlight", { character_id: wizId, text: "Il a déchiffré la stèle." });
+  const s = await ST.makeRecap(P, { campaignId: cid, force: true }); assert.equal(s.by, "simple"); assert.equal(calls.length, n + 1); assert.ok(s.moments.some((m) => /stèle/.test(m.text)));
+  await F.db.doc(`campaigns/${cid}`).update({ "settings.externalGm": false });
+  const H = 3600e3; const log = [{ type: "gm", tms: 0 }, { type: "gm", tms: 10 * H }, { type: "player", tms: 11 * H }, { type: "system", tms: 30 * H }];
+  assert.equal(lastSession(log).length, 2); assert.equal(sessionPaused(log, 12 * H), false); assert.equal(sessionPaused(log, 15 * H), true);
+});
+
+await t("sorts : toutes les descriptions sont en français", async () => {
+  for (const [k, s] of Object.entries(R.spells)) assert.ok(s.descriptionEn && s.description !== s.descriptionEn, k);
+});
+
 console.log(`\n${ok} tests réussis. Appels modèle simulés : ${calls.length}`);

@@ -4,6 +4,9 @@ import { applyHpChange } from "./characters.js";
 import { GM_CORE, TONE, DIFFICULTY, NARRATION, GENERIC_WORLD, SUMMARY_PROMPT } from "./prompts.js";
 import { newRound, TURN_GM_RULES } from "./turns.js";
 import { loadWorld, setupText, additionsText, gmAddEntry, revealEntry, CATEGORIES, CONSOLIDATE_PROMPT } from "./worlds.js";
+import { STORY_TOOLS, execStory, storyContext, tickStory } from "./story.js";
+import { ARENAS, TYPE_ICON, ensureBoard, guessArena, moveToward, moveAway, speedCells, describeBoard, metres } from "../board.js";
+import { DIRECTIONS } from "../mapdata.js";
 
 const R = RULES;
 // Client Claude fourni par la plateforme : appel direct depuis le navigateur avec la clé enregistrée dans la campagne.
@@ -31,7 +34,8 @@ const TOOLS = [
     input_schema: S({ expr: { type: "string" }, label: { type: "string" }, visible: { type: "boolean", description: "true = affiché aux joueurs" } }, ["expr", "label"]) },
   { name: "npc_attack", description: "Un monstre ou PNJ attaque un héros : le serveur lance l'attaque contre la CA du héros, gère le critique et applique les dégâts automatiquement.",
     input_schema: S({ attacker_id: { type: "string", description: "id du combattant (ou nom)" }, target_character_id: { type: "string" }, attack_name: { type: "string" },
-      attack_bonus: { type: "integer" }, damage_expr: { type: "string" }, damage_type: { type: "string" }, advantage: { type: "string", enum: ["normal", "adv", "dis"] } },
+      attack_bonus: { type: "integer" }, damage_expr: { type: "string" }, damage_type: { type: "string" }, advantage: { type: "string", enum: ["normal", "adv", "dis"] },
+      ranged: { type: "boolean", description: "true pour une attaque à distance (arc, jet, sort) ; sinon l'attaquant avance au contact dans la limite de sa vitesse" }, reach_m: { type: "number", description: "Allonge au corps à corps en mètres (1,5 par défaut)" } },
       ["attacker_id", "target_character_id", "attack_bonus", "damage_expr"]) },
   { name: "modify_hp", description: "Modifie les points de vie d'un héros (id de personnage) ou d'un combattant (id de combat). amount négatif = dégâts, positif = soins.",
     input_schema: S({ target_id: { type: "string" }, amount: { type: "integer" }, temp_hp: { type: "integer", description: "Donne des PV temporaires (remplace si supérieur)" }, reason: { type: "string" } }, ["target_id", "amount"]) },
@@ -40,7 +44,10 @@ const TOOLS = [
   { name: "start_combat", description: "Démarre un combat. Le serveur tire l'initiative des ennemis et demande celle des héros.",
     input_schema: S({ enemies: { type: "array", items: S({ monster_key: { type: "string", description: "Clé SRD (anglais)" }, name: { type: "string", description: "Nom affiché en français" },
       count: { type: "integer" }, hp: { type: "integer" }, ac: { type: "integer" }, init_bonus: { type: "integer" }, xp: { type: "integer" } }, ["name"]) },
-      allies: { type: "array", items: S({ name: { type: "string" }, monster_key: { type: "string" }, hp: { type: "integer" }, ac: { type: "integer" } }, ["name"]) } }, ["enemies"]) },
+      allies: { type: "array", items: S({ name: { type: "string" }, monster_key: { type: "string" }, hp: { type: "integer" }, ac: { type: "integer" } }, ["name"]) },
+      arena: { type: "string", enum: ARENAS, description: "Plan du champ de bataille affiché aux joueurs" } }, ["enemies"]) },
+  { name: "move_combatant", description: "Déplace un combattant sur le plan (12 × 8 cases de 1,5 m). Pour attaquer au corps à corps, npc_attack fait déjà avancer l'attaquant : n'utilise cet outil que pour les autres mouvements (repli, embuscade, héros poussé ou qui court).",
+    input_schema: S({ target_id: { type: "string", description: "Qui bouge (id ou nom)" }, toward_id: { type: "string", description: "Se rapprocher de ce combattant" }, away: { type: "boolean", description: "S'éloigner des adversaires" }, distance_m: { type: "number", description: "Distance maximale en mètres (par défaut, sa vitesse)" } }, ["target_id"]) },
   { name: "add_combatant", description: "Ajoute un ennemi ou allié en cours de combat (renforts).",
     input_schema: S({ name: { type: "string" }, monster_key: { type: "string" }, hp: { type: "integer" }, ac: { type: "integer" }, ally: { type: "boolean" } }, ["name"]) },
   { name: "next_turn", description: "Passe au combattant suivant dans l'ordre d'initiative. Renvoie à qui c'est le tour.", input_schema: S({}) },
@@ -62,18 +69,21 @@ const TOOLS = [
   { name: "lookup", description: "Consulte le SRD : monstre, sort, état, équipement ou objet magique. Recherche par clé, nom français ou nom anglais.",
     input_schema: S({ kind: { type: "string", enum: ["monster", "spell", "condition", "item", "magic_item", "feature"] }, query: { type: "string" } }, ["kind", "query"]) },
   { name: "update_scene", description: "Nouvelle scène (changement de lieu, de moment ou d'atmosphère) : met à jour le bandeau, l'ambiance sonore jouée chez les joueurs et, si activée, une illustration de la scène.",
-    input_schema: S({ title: { type: "string" }, location: { type: "string" }, mood: { type: "string", enum: ["calme", "mystère", "tension", "combat", "fête", "repos", "danger"] },
+    input_schema: S({ title: { type: "string" }, location: { type: "string" }, near: { type: "string", description: "Pour la carte : le lieu connu (bible ou carnet) où l'on est, ou le plus proche" }, mood: { type: "string", enum: ["calme", "mystère", "tension", "combat", "fête", "repos", "danger"] },
       ambiance: { type: "string", enum: ["foret", "pluie", "vent", "taverne", "ville", "feu", "grotte", "donjon", "mer", "nuit", "combat", "tension", "mystere", "calme", "silence"], description: "Fond sonore joué en boucle chez les joueurs" },
       illustration: { type: "string", description: "Description visuelle EN ANGLAIS de la scène pour l'illustration (lieu, lumière, personnages vus de loin, ambiance), 1 à 3 phrases, sans texte ni nom propre inconnu" } }, ["title", "ambiance"]) },
   { name: "update_quest", description: "Crée ou met à jour une quête dans le carnet des joueurs.",
     input_schema: S({ title: { type: "string" }, status: { type: "string", enum: ["active", "done", "failed"] }, notes: { type: "string" } }, ["title", "status"]) },
   { name: "world_add", description: "Ajoute au monde un élément NOUVEAU et durable que tu viens d'inventer (lieu, PNJ important, faction, légende, créature, objet notable, coutume, culte), ou complète un élément déjà ajouté (même nom). Il devient canon pour toute la suite et pour les futures campagnes dans ce monde. N'ajoute pas les figurants sans importance.",
     input_schema: S({ category: { type: "string", enum: Object.keys(CATEGORIES) }, name: { type: "string" }, summary: { type: "string", description: "Une ou deux phrases" },
-      details: { type: "string", description: "Détails utiles pour rester cohérent (lieu, liens, motivations, secrets)" }, revealed: { type: "boolean", description: "true si les joueurs le découvrent maintenant (il entre dans leur codex)" } }, ["category", "name", "summary"]) },
+      details: { type: "string", description: "Détails utiles pour rester cohérent (lieu, liens, motivations, secrets)" }, revealed: { type: "boolean", description: "true si les joueurs le découvrent maintenant (il entre dans leur codex)" },
+      near: { type: "string", description: "Pour un lieu : lieu connu le plus proche (il sera placé sur la carte)" }, direction: { type: "string", enum: DIRECTIONS, description: "Direction par rapport à ce lieu" } }, ["category", "name", "summary"]) },
   { name: "world_reveal", description: "Carnet des héros : les héros rencontrent un personnage notable, visitent un lieu important ou apprennent quelque chose sur un élément du monde (de la bible ou déjà ajouté). L'élément apparaît (ou se complète) dans leur carnet. Pour un élément de la bible, donne category et known.",
-    input_schema: S({ name: { type: "string" }, category: { type: "string", enum: Object.keys(CATEGORIES) }, known: { type: "string", description: "Ce que les héros en savent maintenant, en une à trois phrases, sans aucun secret" } }, ["name"]) },
+    input_schema: S({ name: { type: "string" }, category: { type: "string", enum: Object.keys(CATEGORIES) }, known: { type: "string", description: "Ce que les héros en savent maintenant, en une à trois phrases, sans aucun secret" },
+      near: { type: "string", description: "Pour un lieu : lieu connu le plus proche (il sera placé sur la carte)" }, direction: { type: "string", enum: DIRECTIONS, description: "Direction par rapport à ce lieu" } }, ["name"]) },
   { name: "remember", description: "Note un fait important à retenir pour la suite (PNJ, secret, promesse, lieu inventé). Mémoire longue du MJ, invisible aux joueurs.",
     input_schema: S({ fact: { type: "string" } }, ["fact"]) },
+  ...STORY_TOOLS,
 ];
 TOOLS[TOOLS.length - 1].cache_control = { type: "ephemeral" };
 
@@ -104,6 +114,7 @@ function charSummary(ch) {
 
 function fmtLog(e) {
   const t = e.type;
+  if (t === "chapter") return e.end ? `[Fin du chapitre ${e.n}] ${e.text}` : `[Chapitre ${e.n}] ${e.text}`;
   if (t === "gm") return `[MJ] ${e.text}`;
   if (t === "player") return `[${e.authorName}${e.playerName && e.playerName !== e.authorName ? " (" + e.playerName + ")" : ""}] ${e.text}`;
   if (t === "ooc") return `[hors-jeu — ${e.playerName || e.authorName}] ${e.text}`;
@@ -145,6 +156,7 @@ async function buildContext(cid, c, chars, secret, reason) {
   parts.push(`## Groupe (${chars.length} héros, niveau moyen ${partyLevel})\n${chars.map(charSummary).join("\n\n") || "Aucun héros créé pour l'instant."}`);
   if (st.scene?.title) parts.push(`## Scène actuelle\n${st.scene.title}${st.scene.location ? " — " + st.scene.location : ""}${st.scene.mood ? " (" + st.scene.mood + ")" : ""}`);
   if ((st.quests || []).length) parts.push(`## Quêtes\n${st.quests.map((q) => `- [${q.status}] ${q.title}${q.notes ? " : " + q.notes : ""}`).join("\n")}`);
+  const story = storyContext(c, chars, secret); if (story) parts.push(story);
   if ((secret.memory || []).length) parts.push(`## Mémoire du MJ (faits établis)\n${secret.memory.slice(-60).map((m) => "- " + m).join("\n")}`);
   if (st.summary) parts.push(`## Résumé de la campagne jusqu'ici\n${st.summary}`);
   const cb = st.combat;
@@ -155,7 +167,7 @@ async function buildContext(cid, c, chars, secret, reason) {
       if (o.kind === "pc") { const ch = chars.find((x) => x.id === o.characterId); return `${cur}${o.init ?? "?"} · ${o.name} (héros, id ${o.characterId}) PV ${ch?.hp.current}/${ch?.hp.max} CA ${ch ? derive(R, ch).ac : "?"}`; }
       return `${cur}${o.init ?? "?"} · ${o.name} (id ${o.id}${sec?.monsterKey ? ", " + sec.monsterKey : ""}${o.ally ? ", allié" : ""}) PV ${sec?.hp}/${sec?.maxHp} CA ${sec?.ac}${(o.conditions || []).length ? " · " + o.conditions.join(", ") : ""}${sec?.hp <= 0 ? " · VAINCU" : ""}`;
     });
-    parts.push(`## Combat en cours — round ${cb.round}\n${lines.join("\n")}`);
+    parts.push(`## Combat en cours — round ${cb.round}\n${lines.join("\n")}${cb.board ? `\nDistances sur le plan (${cb.board.arena}) :\n${describeBoard(cb)}` : ""}`);
   }
   const pending = Object.values(secret.pending || {});
   if (pending.length) parts.push(`## Jets demandés en attente\n${pending.map((p) => `- ${p.characterName} : ${p.label} (DD ${p.dc ?? "—"})`).join("\n")}`);
@@ -208,11 +220,20 @@ function newCombatant(ctx, e, n, ally = false) {
   const name = (e.name || mon?.name || "Ennemi") + (n ? ` ${n}` : "");
   ctx.secret.combatants ||= {};
   ctx.secret.combatants[id] = { name, monsterKey: e.monster_key || null, hp: maxHp, maxHp, ac, xp: e.xp ?? mon?.xp ?? 0, ally };
-  return { id, name, kind: "npc", init: r.total, initDex: initBonus, status: "Indemne", conditions: [], ally };
+  return { id, name, kind: "npc", icon: TYPE_ICON[String(mon?.type || "humanoid").toLowerCase().split(/[ (]/)[0]] || "👹", init: r.total, initDex: initBonus, status: "Indemne", conditions: [], ally };
 }
+
+/** Déplacement restant (en cases) d'un combattant non joueur : sa vitesse, moins ce qu'il a déjà fait à ce tour. */
+function npcBudget(ctx, o) {
+  const cb = ctx.combat; const speed = speedCells(monsterFor(ctx.secret.combatants?.[o.id]?.monsterKey)?.speed, o.conditions);
+  return Math.max(0, speed - (cb.order[cb.turn]?.id === o.id ? cb.moved || 0 : 0));
+}
+const spend = (ctx, o, n) => { if (ctx.combat.order[ctx.combat.turn]?.id === o.id) ctx.combat.moved = (ctx.combat.moved || 0) + n; };
 
 async function execTool(ctx, name, input) {
   const cid = ctx.cid;
+  const viaStory = await execStory(ctx, name, input);
+  if (viaStory !== undefined) return viaStory;
   switch (name) {
     case "request_roll": {
       const ch = findChar(ctx, input.character_id);
@@ -239,6 +260,14 @@ async function execTool(ctx, name, input) {
       if (!ch) return "Erreur : héros cible introuvable.";
       const att = findCombatant(ctx, input.attacker_id);
       const attName = att?.name || input.attacker_id;
+      const tgt = (ctx.combat?.order || []).find((o) => o.characterId === ch.id);
+      if (ctx.combat?.active && att && tgt && !input.ranged) {
+        ensureBoard(ctx.combat, guessArena(ctx.c.state?.scene));
+        const stop = Math.max(1, Math.round((Number(input.reach_m) || 1.5) / 1.5));
+        const m = moveToward(ctx.combat, att.id, tgt.id, npcBudget(ctx, att), stop);
+        if (m.moved) { spend(ctx, att, m.moved); await saveCombat(ctx); }
+        if (m.dist > stop) return `${attName} ${m.moved ? "s'approche mais" : ""} est encore à ${metres(m.dist)} de ${ch.name} : pas d'attaque au corps à corps ce tour-ci. Décris son approche, choisis une cible au contact, ou une attaque à distance (ranged: true) si le monstre en a une.`;
+      }
       const adv = input.advantage === "adv" ? "2d20kh1" : input.advantage === "dis" ? "2d20kl1" : "1d20";
       const a = rollExpr(adv + fmtMod(input.attack_bonus || 0));
       const nat = a.groups[0].values[a.groups[0].kept[0]];
@@ -291,6 +320,18 @@ async function execTool(ctx, name, input) {
       input.active ? set.add(label) : set.delete(label); o.conditions = [...set];
       await saveCombat(ctx); return `OK : ${o.name} — ${o.conditions.join(", ") || "aucun état"}.`;
     }
+    case "move_combatant": {
+      const cb = ctx.combat; if (!cb?.active) return "Erreur : aucun combat en cours.";
+      const byRef = (id) => { const ch = findChar(ctx, id); return ch ? cb.order.find((o) => o.characterId === ch.id) : findCombatant(ctx, id); };
+      const o = byRef(input.target_id); if (!o) return "Erreur : combattant introuvable.";
+      ensureBoard(cb, guessArena(ctx.c.state?.scene));
+      const free = Number.isFinite(input.distance_m) ? Math.max(0, Math.floor(input.distance_m / 1.5)) : null;
+      const budget = free ?? (o.kind === "pc" ? speedCells(derive(R, findChar(ctx, o.characterId)).speed) : npcBudget(ctx, o));
+      let txt;
+      if (input.toward_id) { const to = byRef(input.toward_id); if (!to) return "Erreur : destination introuvable."; const m = moveToward(cb, o.id, to.id, budget); if (free == null) spend(ctx, o, m.moved); txt = `${o.name} est à ${metres(m.dist)} de ${to.name}.`; }
+      else { const n = moveAway(cb, o.id, budget); if (free == null) spend(ctx, o, n); txt = n ? `${o.name} s'éloigne.` : `${o.name} ne peut pas s'éloigner davantage.`; }
+      await saveCombat(ctx); return txt;
+    }
     case "start_combat": {
       ctx.secret.combatants = {};
       const order = [];
@@ -300,7 +341,8 @@ async function execTool(ctx, name, input) {
         order.push({ id: "pc-" + ch.id, name: ch.name, kind: "pc", characterId: ch.id, init: null, status: "", conditions: [] });
         await execTool(ctx, "request_roll", { character_id: ch.id, kind: "initiative", label: "Initiative !" });
       }
-      ctx.combat = { active: true, round: 1, turn: 0, order, startedAt: Date.now() };
+      ctx.combat = { active: true, round: 1, turn: 0, order, moved: 0, startedAt: Date.now() };
+      ensureBoard(ctx.combat, input.arena || guessArena(ctx.c.state?.scene));
       await saveCombat(ctx);
       await addLog(cid, { type: "system", text: "⚔️ Le combat commence ! Lancez l'initiative." });
       return `Combat lancé. Ennemis : ${order.filter((o) => o.kind === "npc").map((o) => `${o.name} [id ${o.id}] init ${o.init}, PV ${ctx.secret.combatants[o.id].hp}, CA ${ctx.secret.combatants[o.id].ac}, XP ${ctx.secret.combatants[o.id].xp}`).join(" ; ")}. Les initiatives des héros ont été demandées : termine ta réponse et attends-les.`;
@@ -312,6 +354,7 @@ async function execTool(ctx, name, input) {
       const cur = ctx.combat.order[ctx.combat.turn];
       ctx.combat.order.sort((a, b) => (b.init ?? -99) - (a.init ?? -99) || (b.initDex || 0) - (a.initDex || 0));
       ctx.combat.turn = Math.max(0, ctx.combat.order.indexOf(cur));
+      ensureBoard(ctx.combat, guessArena(ctx.c.state?.scene));
       await saveCombat(ctx);
       return `${o.name} rejoint le combat [id ${o.id}] init ${o.init}, PV ${ctx.secret.combatants[o.id].hp}, CA ${ctx.secret.combatants[o.id].ac}.`;
     }
@@ -322,6 +365,7 @@ async function execTool(ctx, name, input) {
       let guard = 0;
       do { cb.turn += 1; if (cb.turn >= cb.order.length) { cb.turn = 0; cb.round += 1; } guard++; } while (!alive(cb.order[cb.turn]) && guard < cb.order.length + 1);
       const o = cb.order[cb.turn];
+      cb.moved = 0; cb.from = null; ensureBoard(cb, guessArena(ctx.c.state?.scene));
       await saveCombat(ctx);
       const ch = o.kind === "pc" ? findChar(ctx, o.characterId) : null;
       await addLog(cid, { type: "system", text: `Round ${cb.round} — au tour de ${o.name}.` });
@@ -411,14 +455,18 @@ async function execTool(ctx, name, input) {
     }
     case "update_scene": {
       const prev = ctx.c.state?.scene || {};
-      const scene = { title: str(input.title, 80), location: str(input.location, 80), mood: str(input.mood, 20), ambiance: str(input.ambiance, 20), at: Date.now() };
+      const scene = { title: str(input.title, 80), location: str(input.location, 80), near: str(input.near, 80), mood: str(input.mood, 20), ambiance: str(input.ambiance, 20), at: Date.now() };
       // Illustration : une par nouvelle scène, générée en arrière-plan (n'attend pas)
       const newPlace = scene.title !== prev.title || scene.location !== prev.location;
       const wantImage = ctx.settings.images !== false && newPlace && !ctx.illustrated;
       // MJ externe (hors navigateur) : un appareil de la table générera l'image avec Gemini.
       if (wantImage && ctx.settings.externalGm) { ctx.illustrated = true; Object.assign(scene, { imagePending: true, illustration: str(input.illustration, 600) }); }
-      await db.doc(`campaigns/${cid}`).update({ "state.scene": scene });
-      ctx.c.state = { ...(ctx.c.state || {}), scene };
+      // Trajet du groupe, pour la carte
+      const trail = [...(ctx.c.state?.trail || (prev.title ? [{ title: prev.title, location: prev.location || "", near: prev.near || "", at: prev.at || 0 }] : []))];
+      const lastStep = trail[trail.length - 1];
+      if (!lastStep || lastStep.title !== scene.title || lastStep.location !== scene.location) trail.push({ title: scene.title, location: scene.location, near: scene.near, at: scene.at });
+      await db.doc(`campaigns/${cid}`).update({ "state.scene": scene, "state.trail": trail.slice(-60) });
+      ctx.c.state = { ...(ctx.c.state || {}), scene, trail: trail.slice(-60) };
       if (wantImage && !ctx.settings.externalGm && platform.illustrate) {
         ctx.illustrated = true;
         platform.illustrate(cid, { scene, prompt: str(input.illustration, 600), model: ctx.settings.imageModel, worldSetup: ctx.world?.setup, tone: ctx.settings.tone });
@@ -519,6 +567,7 @@ export async function externalSay(cid, text) {
   const narration = str(text, 6000).trim();
   if (!narration) throw new HttpsError("invalid-argument", "Récit vide.");
   await addLog(cid, { type: "gm", authorName: "Maître du Jeu", portrait: "🐉", text: narration, model: "claude (abonnement)" });
+  await tickStory(cid);
   await openNextRound(cid, settings);
   await cref.update({ "state.lastGmAt": c.state?.externalCtxAt || Date.now(), "state.gmWaiting": FieldValue.delete() });
   return { ok: true };
@@ -546,7 +595,9 @@ export async function runGm(cid, reason = "players", depth = 0) {
     const messages = [{ role: "user", content: userText }];
     const texts = []; const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, calls: 0 };
     let usedModel = settings.economy ? settings.helperModel : settings.model; let fellBack = false;
-    const maxLoops = settings.economy ? 5 : 9, maxTok = settings.economy ? 1100 : 2000;
+    // Préparer l'intrigue demande une réponse plus longue, une seule fois par campagne.
+    const planning = !c.state?.story?.chapters?.length && !c.state?.combat?.active;
+    const maxLoops = (settings.economy ? 5 : 9) + (planning ? 1 : 0), maxTok = planning ? 3500 : settings.economy ? 1100 : 2000;
     for (let i = 0; i < maxLoops; i++) {
       if (i) await cref.update({ "state.gmBusySince": Date.now() }); // le MJ travaille encore : on garde la main
       let resp;
@@ -575,6 +626,7 @@ export async function runGm(cid, reason = "players", depth = 0) {
     }
     const narration = texts.join("\n\n").trim();
     if (narration) await addLog(cid, { type: "gm", authorName: "Maître du Jeu", portrait: "🐉", text: narration, model: usedModel });
+    if (narration) await tickStory(cid);
     await openNextRound(cid, settings);
     if (fellBack) await cref.update({ "state.modelWarning": `${settings.model} n'est pas accessible avec cette clé : le MJ utilise ${usedModel} en attendant.` });
     else if (c.state?.modelWarning) await cref.update({ "state.modelWarning": FieldValue.delete() });
@@ -645,6 +697,7 @@ export async function hostGmControl(uid, { campaignId, action, requestId }) {
     await db.doc(`campaigns/${campaignId}/secret/gm`).update({ combatants: {} });
     return { ok: true };
   }
+  if (action === "resetStory") { await db.doc(`campaigns/${campaignId}/secret/gm`).update({ story: {} }); await cref.update({ "state.story": {} }); return { ok: true }; }
   if (action === "clearMemory") { await db.doc(`campaigns/${campaignId}/secret/gm`).update({ memory: [] }); return { ok: true }; }
   throw new HttpsError("invalid-argument", "Action inconnue.");
 }

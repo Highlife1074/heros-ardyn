@@ -9,6 +9,10 @@ Même format que mes autres apps : **GitHub Pages** pour le site, **Firebase** (
 - **Le monde en bref** : résumé public d'Ardyn (`data/ardyn-public.md`, sans secrets), lisible par tous à la création du héros et dans le journal ; l'hôte peut le réécrire (🗺️ → Résumé joueurs).
 - **Carnet des héros** : le MJ y inscrit les personnages rencontrés et les lieux découverts (éléments de la bible ou inventions). L'hôte choisit ensuite, dans 🗺️ → Versions, quels ajouts intégrer à la bible (ajout simple sans clé, ou réécriture par Claude).
 - Monde vivant (🗺️) : cadre fixé par l'hôte (Lancedragon / Seigneur des Anneaux / Game of Thrones, magie rare, interdits, classes et peuples jouables), ajouts du MJ à relire, Bible vN téléchargeable, codex des joueurs.
+- **Carte** (🧭) : lieux connus de réputation, lieux découverts, position et trajet du groupe. L'hôte corrige les emplacements avec « Placer les lieux ».
+- **Plan de combat** : 12 × 8 cases, onze décors ; chaque joueur déplace son héros à son tour, dans la limite de sa vitesse.
+- **Intrigue** : plan secret du MJ (chapitres, adversaire récurrent, quêtes personnelles) et suivi des pistes, qui dorment quand les héros les ignorent. Rien n'est téléguidé.
+- **Précédemment…** : rappel illustré proposé après une pause de plus de 3 heures.
 - Dés 3D ; chaque jet est enregistré immédiatement dans Firestore et visible de toute la table (impossible de relancer en douce).
 - Écran de table (📺) avec voix du MJ.
 

@@ -9,6 +9,10 @@ import { whoseTurn } from "./turnlogic.js";
 import { setAmbiance, guessAmbiance, setAmbienceEnabled, ambienceEnabled, setAmbienceVolume, AMBIANCES, wakeAmbience } from "./ambience.js";
 import { doc, getDoc } from "../vendor/firebase/firebase-firestore.js";
 import { fs } from "./core.js";
+import { mapPanel } from "./map.js";
+import { boardView } from "./boardview.js";
+import { recapBanner, openRecap } from "./recap.js";
+import { lastSession } from "./session.js";
 
 const R = () => S.rules;
 export { speak, setSpeak, speakEnabled } from "./speech.js";
@@ -27,6 +31,7 @@ function sceneImage(e) {
 export function renderEntry(e) {
   if (e.type === "image") return sceneImage(e);
   if (e.type === "gm") return h("article", { class: "entry gm" }, h("div", { html: md(e.text) }));
+  if (e.type === "chapter") return h("div", { class: "entry chapter" }, h("span", {}, e.end ? `Fin du chapitre ${e.n}` : `Chapitre ${e.n}`), h("b", {}, e.text));
   if (e.type === "player") return h("div", { class: "entry player" }, h("div", { class: "who" }, e.portrait || "", h("b", {}, e.authorName), e.playerName && e.playerName !== e.authorName ? `(${e.playerName})` : ""), h("div", { class: "text" }, e.text));
   if (e.type === "ooc") return h("div", { class: "entry ooc" }, `💬 ${e.playerName || e.authorName} : ${e.text}`);
   if (e.type === "roll") {
@@ -101,7 +106,7 @@ export function renderTable(ctx) {
     h("div", { class: "sub" }, oocBtn, h("span", { class: "grow" }), sendBtn));
 
   const bottom = h("nav", { class: "bottomnav", "aria-label": "Sections" });
-  const tabsDef = [["story", "📜", "Récit"], ["sheet", "🛡️", "Fiche"], ["party", "👥", "Groupe"], ["journal", "📖", "Carnet"]];
+  const tabsDef = [["story", "📜", "Récit"], ["sheet", "🛡️", "Fiche"], ["map", "🧭", "Carte"], ["party", "👥", "Groupe"], ["journal", "📖", "Carnet"]];
 
   const titleEl = h("span", { class: "title grow" });
   const hostBtn = h("button", { class: "icon-btn hidden", title: "Réglages de l'hôte", "aria-label": "Réglages", onclick: () => go(`#/c/${S.cid}/host`) }, "⚙️");
@@ -114,7 +119,8 @@ export function renderTable(ctx) {
 
   const ambBtn = h("button", { class: "icon-btn", title: "Ambiance sonore", "aria-label": "Ambiance sonore", "aria-pressed": String(ambienceEnabled()) }, ambienceEnabled() ? "🎵" : "🔇");
   ambBtn.onclick = () => ambienceMenu(ambBtn);
-  const main = h("div", { class: "game-main" }, sceneEl, initEl, logEl, mainPanel, reqEl, keyWarn, errBox, thinking, turnBar, composer, bottom);
+  const board = boardView(); const recapEl = h("div", { class: "requests" });
+  const main = h("div", { class: "game-main" }, sceneEl, initEl, board.el, recapEl, logEl, mainPanel, reqEl, keyWarn, errBox, thinking, turnBar, composer, bottom);
   ctx.mount(
     topbar(h("button", { class: "icon-btn", "aria-label": "Retour aux campagnes", onclick: () => go("#/") }, "‹"), titleEl,
       ttsBtn, ambBtn, h("button", { class: "icon-btn", title: "Le monde : codex, cadre et bible", "aria-label": "Le monde", onclick: () => go(`#/c/${S.cid}/world`) }, "🗺️"),
@@ -205,13 +211,19 @@ export function renderTable(ctx) {
     const locked = !ooc && ((turnBased && !myTurn) || (t.mode === "gm" && !host));
     input.disabled = locked;
     input.placeholder = locked ? (t.mode === "gm" ? "Le MJ joue les adversaires…" : `Au tour de ${cur?.name || "?"} — passe en 💬 hors-jeu pour parler`) : turnBased ? "Décris l'action de ton héros pour ce tour" : "Que fait ton héros ?";
-    gmBtn.textContent = turnBased ? "✅ Jouer mon tour" : "🐉 Au MJ";
+    gmBtn.textContent = turnBased ? "✅ Jouer" : "🐉 Au MJ";
     gmBtn.disabled = locked;
     sendBtn.classList.toggle("hidden", turnBased || t.mode === "gm");
   }
   function busyFn(f) { return async (e) => { const b = e.currentTarget; b.disabled = true; try { await f(); } catch (err) { toast(errMsg(err), "error"); } finally { b.disabled = false; } }; }
   function btnPass(label, hostSkip = false) {
     return h("button", { class: "btn small", onclick: busyFn(async () => { const r = await fn("submitTurn", { campaignId: S.cid, pass: true, hostSkip }); if (r.callGm) await callGm(); }) }, label);
+  }
+
+  /** Proposé seulement en reprenant une partie : il disparaît dès que l'aventure repart. */
+  function renderRecap() {
+    const b = S.log.length && S.campaign && tab === "story" ? recapBanner(renderRecap) : null;
+    if (!!b !== !!recapEl.firstChild) recapEl.replaceChildren(b);
   }
 
   let lastCount = 0;
@@ -225,6 +237,7 @@ export function renderTable(ctx) {
     logEl.replaceChildren(...nodes);
     if (nearBottom || S.log.length !== lastCount) logEl.scrollTop = logEl.scrollHeight;
     lastCount = S.log.length;
+    renderRecap();
     for (const e of fresh) if (e.type === "gm") speak(e.text);
   }
 
@@ -241,10 +254,12 @@ export function renderTable(ctx) {
         h("p", {}, "Si le message parle de permission : vérifie que les règles Firestore sont publiées, et que tu as bien rejoint la campagne avec son code."),
         h("button", { class: "btn", onclick: () => go("#/") }, "Retour"))); return;
     }
-    renderScene(); renderTabs(); renderTurn();
+    renderScene(); renderTabs(); renderTurn(); board.update();
     const story = tab === "story" || window.innerWidth >= 980;
-    for (const el of [sceneEl, logEl, reqEl, composer]) el.classList.toggle("hidden", !story);
+    for (const el of [sceneEl, logEl, reqEl, composer, recapEl]) el.classList.toggle("hidden", !story);
+    main.classList.toggle("in-combat", !!S.campaign.state?.combat?.active);
     initEl.classList.toggle("hidden", !story || !S.campaign.state?.combat?.active);
+    if (!story) board.el.classList.add("hidden");
     mainPanel.classList.toggle("hidden", story);
     renderSide();
   }
@@ -282,6 +297,7 @@ function sidePanel(which) {
     if (!me) return h("div", { class: "stack" }, h("p", {}, "Tu n'as pas encore de personnage dans cette campagne."), h("button", { class: "btn primary", onclick: () => go(`#/c/${S.cid}/create`) }, "Créer mon personnage"));
     const box = h("div"); renderSheet(box, me, { compact: true }); return box;
   }
+  if (which === "map") return mapPanel();
   if (which === "party") return partyPanel();
   return journalPanel();
 }
@@ -307,8 +323,15 @@ function journalPanel() {
   const st = S.campaign.state || {};
   const quests = st.quests || [];
   const icon = { active: "🔸", done: "✅", failed: "✖️" };
+  const story = st.story || {}; const chapters = story.chapters || [];
+  const personal = Object.entries(story.personal || {}).filter(([id]) => S.chars[id]);
+  const recap = h("button", { class: "btn small" }, "📖 Précédemment…"); recap.onclick = busy(recap, openRecap);
   return h("div", { class: "stack" },
-    h("section", {}, h("h3", {}, "Quêtes"), quests.length ? h("ul", { class: "list" }, ...quests.map((q) => h("li", {}, `${icon[q.status] || "🔸"} `, h("b", {}, q.title), q.notes ? h("div", { class: "small muted" }, q.notes) : null))) : h("p", { class: "muted" }, "Pas encore de quête.")),
+    chapters.length ? h("section", {}, h("h3", {}, story.title || "L'histoire"), h("ol", { class: "chapters" }, ...chapters.map((c) => h("li", { class: c.status }, h("b", {}, c.title), c.status === "active" ? h("span", { class: "badge eq" }, "en cours") : null, c.recap ? h("div", { class: "small muted" }, c.recap) : null))),
+      story.villain ? h("div", { class: "panel villain" }, h("b", {}, story.villain.name), h("div", { class: "small" }, story.villain.known)) : null) : null,
+    lastSession(S.log).length ? h("div", { class: "row" }, recap) : null,
+    personal.length ? h("section", {}, h("h3", {}, "Quêtes personnelles"), h("ul", { class: "list" }, ...personal.map(([id, q]) => h("li", {}, `${icon[q.status] || "🔸"} `, h("b", {}, q.title), h("span", { class: "small muted" }, ` · ${S.chars[id].name}`), q.notes ? h("div", { class: "small muted" }, q.notes) : null)))) : null,
+    h("section", {}, h("h3", {}, personal.length ? "Quêtes du groupe" : "Quêtes"), quests.length ? h("ul", { class: "list" }, ...quests.map((q) => h("li", {}, `${icon[q.status] || "🔸"} `, h("b", {}, q.title), q.notes ? h("div", { class: "small muted" }, q.notes) : null))) : h("p", { class: "muted" }, "Pas encore de quête.")),
     h("section", {}, h("h3", {}, "📓 Carnet des héros"), h("p", { class: "small muted" }, "Personnages rencontrés et lieux découverts, notés au fil de l'aventure."), codexList(S.entries || []),
       h("div", { class: "row", style: { marginTop: "8px" } }, h("button", { class: "btn small", onclick: () => showIntro() }, "📖 Le monde en bref"), h("button", { class: "btn small", onclick: () => go(`#/c/${S.cid}/world`) }, "Ouvrir le monde"))),
     h("section", {}, h("h3", {}, "Ce qui s'est passé"), st.summary ? h("div", { class: "desc", style: { color: "var(--vellum)" } }, st.summary) : h("p", { class: "muted" }, "Le résumé s'écrit au fil de la partie.")),
